@@ -46,6 +46,11 @@ Uploading writes to the dock. It has worked on the author's dock (screen firmwar
 
 ## Install
 
+**Download:** grab `Ajazz-for-Mac.zip` from [Releases](https://github.com/HazeBigya/ajazz-mac/releases), unzip, and move **Ajazz for Mac** to Applications. The app is not notarized by Apple, so the first launch is blocked: open **System Settings → Privacy & Security** and click **Open Anyway** (or run `xattr -dr com.apple.quarantine "/Applications/Ajazz for Mac.app"`). Requires macOS 13 or later.
+
+**Or build it yourself:**
+
+
 Requires macOS 13 or later and the Xcode command line tools (`xcode-select --install`).
 
 ```sh
