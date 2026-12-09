@@ -84,7 +84,7 @@ With the AK820 MAX connected by USB cable (`0C45:8009`, reports itself as "AK820
 - **Sync Keyboard Clock** sets the keyboard's clock. This is manual on purpose: setting the time also switches the screen to its clock page.
 - If the keyboard keeps showing its clock after an upload, press **Fn+Del** to switch to the picture page.
 
-Tested on firmware 1.06: clock, still image and a 4-frame animation, each confirmed by the keyboard at every step. The AK820 Pro shares the USB ID but uses different image framing, so the app refuses it. Keyboard shortcuts for the screen, from Ajazz's AK820 Pro manual (the MAX appears to match): **Fn+Del** picture/main page, **Fn+Home** screen off/on, **Fn+knob** settings menu (press the knob to confirm), **Fn+Space** held 3 to 5 seconds factory reset.
+Tested on firmware 1.06: clock, still image and a 4-frame animation, each confirmed by the keyboard at every step. The AK820 Pro shares the USB ID but uses different image framing, so the app refuses it. Keyboard shortcuts for the screen, from Ajazz's AK820 Pro manual (the MAX appears to match): **Fn+Del** picture/main page, **Fn+Home** screen off/on, **Fn + click the knob** switches the knob between volume and the screen menu (if turning the knob scrolls settings instead of changing volume, this is why), **Fn+Space** held 3 to 5 seconds factory reset.
 
 ## How it works
 
