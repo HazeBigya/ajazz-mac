@@ -108,6 +108,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastUploadFailure: Date?   // hidQueue
     private let uploadRetryDelay: TimeInterval = 60
     private var dockShownPercent: Int?     // hidQueue: battery level currently drawn on the dock
+    private var lastDockStatus: [UInt8] = []  // hidQueue: last status frame, for logging changes
+    // The dock shows its own charging animation when the mouse is put on it, and
+    // any upload would cover it. The status report has no charging flag, but the
+    // level only rises while charging, so: rising -> leave the dock alone; first
+    // drop (mouse lifted and in use) -> update again.
+    private var lastSeenPercent: Int?      // hidQueue
+    private var chargingLikely = false     // hidQueue
     private var lastBandUpdate: Date?      // hidQueue
     /// Each band update flashes the dock's loading screen, so limit how often it happens.
     private let bandUpdateInterval: TimeInterval = 120
@@ -172,7 +179,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hidQueue.async { [weak self] in
             guard let self else { return }
             do {
-                try DockScreen.heartbeat()
+                let status = Array(try DockScreen.heartbeat().prefix(16))
+                if let p = percent {
+                    if let last = self.lastSeenPercent, p != last {
+                        let charging = p > last
+                        if charging != self.chargingLikely {
+                            Log.write(charging ? "battery rising (\(last)->\(p)%): charging, leaving dock alone"
+                                               : "battery dropping (\(last)->\(p)%): in use, updating dock again")
+                        }
+                        self.chargingLikely = charging
+                    }
+                    self.lastSeenPercent = p
+                }
+                if status != self.lastDockStatus {
+                    Log.write("dock status " + status.map { String(format: "%02x", $0) }.joined(separator: " "))
+                    self.lastDockStatus = status
+                }
                 let mayRetry = self.lastUploadFailure.map { Date().timeIntervalSince($0) > self.uploadRetryDelay } ?? true
                 if !self.pictureLive, mayRetry, let saved = DockScreen.loadSavedFrames() {
                     // Full send. The battery overlay is drawn on still pictures only.
@@ -191,7 +213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         self.lastUploadFailure = Date()
                         Log.write("upload failed: \(error.localizedDescription)")
                     }
-                } else if self.pictureLive, percent != self.dockShownPercent,
+                } else if self.pictureLive, !self.chargingLikely, percent != self.dockShownPercent,
                           self.lastBandUpdate.map({ Date().timeIntervalSince($0) > self.bandUpdateInterval }) ?? true,
                           let saved = DockScreen.loadSavedFrames(), saved.frames.count == 1 {
                     // Battery changed: re-send only the bottom band.
