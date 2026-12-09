@@ -1,13 +1,13 @@
 #!/bin/bash
-# Builds "build/Ajazz Battery Monitor.app" (ad-hoc signed). Requires Xcode command line tools.
+# Builds "build/Ajazz for Mac.app" (ad-hoc signed). Requires Xcode command line tools.
 set -euo pipefail
 cd "$(dirname "$0")"
 
-APP="build/Ajazz Battery Monitor.app"
+APP="build/Ajazz for Mac.app"
 rm -rf build
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-swiftc -O Sources/*.swift -o "$APP/Contents/MacOS/AjazzBatteryMonitor"
+swiftc -O Sources/*.swift -o "$APP/Contents/MacOS/AjazzForMac"
 cp Info.plist "$APP/Contents/Info.plist"
 
 # App icon: draw 1024px master, scale into an iconset, pack as .icns

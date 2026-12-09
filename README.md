@@ -1,8 +1,10 @@
-# Ajazz Battery Monitor for macOS
+# Ajazz for Mac
 
-A small menu bar app that shows the battery level of Ajazz wireless devices connected through their 2.4G receiver.
+A small menu bar app for Ajazz devices on macOS, where Ajazz ships no software:
 
-Ajazz ships no macOS software for this. In 2.4G mode macOS has no idea how much charge the device has left, so the only way to find out is when it dies. This app asks the receiver directly and puts the answer in the menu bar.
+- **Battery** of wireless devices on their 2.4G receiver, in the menu bar. In 2.4G mode macOS has no idea how much charge is left, so the app asks the receiver directly.
+- **AJ159 Apex dock screen**: your own picture or GIF, optionally with the mouse battery drawn on it.
+- **AK820 MAX keyboard screen**: your own picture or GIF, and the keyboard clock.
 
 Unofficial. Not affiliated with or endorsed by Ajazz.
 
@@ -50,8 +52,8 @@ Requires macOS 13 or later and the Xcode command line tools (`xcode-select --ins
 git clone https://github.com/HazeBigya/ajazz-mac.git
 cd ajazz-mac
 ./build.sh
-cp -R "build/Ajazz Battery Monitor.app" /Applications/
-open "/Applications/Ajazz Battery Monitor.app"
+cp -R "build/Ajazz for Mac.app" /Applications/
+open "/Applications/Ajazz for Mac.app"
 ```
 
 The app is built and signed locally (ad-hoc), so there is no Gatekeeper prompt. It needs no special permissions; macOS will ask once whether it may send notifications.
@@ -61,14 +63,14 @@ If nothing appears in the menu bar, no supported device is connected. Open the a
 To check from a terminal:
 
 ```sh
-"/Applications/Ajazz Battery Monitor.app/Contents/MacOS/AjazzBatteryMonitor" --once
+"/Applications/Ajazz for Mac.app/Contents/MacOS/AjazzForMac" --once
 ```
 
 ## Uninstall
 
 ```sh
-"/Applications/Ajazz Battery Monitor.app/Contents/MacOS/AjazzBatteryMonitor" --unregister-login
-rm -rf "/Applications/Ajazz Battery Monitor.app"
+"/Applications/Ajazz for Mac.app/Contents/MacOS/AjazzForMac" --unregister-login
+rm -rf "/Applications/Ajazz for Mac.app"
 defaults delete io.github.hazebigya.ajazz-mac
 ```
 

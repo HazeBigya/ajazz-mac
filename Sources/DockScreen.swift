@@ -226,7 +226,13 @@ enum DockScreen {
 
     private static var storeDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return base.appendingPathComponent("AjazzBatteryMonitor", isDirectory: true)
+        let dir = base.appendingPathComponent("AjazzForMac", isDirectory: true)
+        // One-time move from the folder used before the app was renamed.
+        let old = base.appendingPathComponent("AjazzBatteryMonitor", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path), FileManager.default.fileExists(atPath: old.path) {
+            try? FileManager.default.moveItem(at: old, to: dir)
+        }
+        return dir
     }
     private static var metaURL: URL { storeDir.appendingPathComponent("dock-picture.json") }
     private static var framesURL: URL { storeDir.appendingPathComponent("dock-picture.bin") }

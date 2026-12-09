@@ -6,6 +6,7 @@ import UserNotifications
 // MARK: - Command line helpers
 //
 //   --once               print one reading for every supported device and exit
+//   --register-login     add the app to Login Items and exit
 //   --unregister-login   remove the app from Login Items and exit (for uninstalling)
 
 if CommandLine.arguments.contains("--once") {
@@ -18,6 +19,16 @@ if CommandLine.arguments.contains("--once") {
         case .failed(let message): text = "error: \(message)"
         }
         print("\(spec.name): \(text)")
+    }
+    exit(0)
+}
+
+if CommandLine.arguments.contains("--register-login") {
+    do {
+        try SMAppService.mainApp.register()
+        print("added to Login Items")
+    } catch {
+        print("could not add (\(error.localizedDescription))")
     }
     exit(0)
 }
@@ -74,7 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var forceVisibleUntil: Date?
     private var openMenu: NSMenu?
 
-    private let hidQueue = DispatchQueue(label: "ajazz-battery-monitor.hid")
+    private let hidQueue = DispatchQueue(label: "ajazz-for-mac.hid")
     private var hotplugManager: IOHIDManager?
     private var timer: Timer?
 
@@ -119,7 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         placeholder.autosaveName = "placeholder"
         placeholder.isVisible = false
-        let image = NSImage(systemSymbolName: "battery.50percent", accessibilityDescription: "Ajazz Battery Monitor")
+        let image = NSImage(systemSymbolName: "battery.50percent", accessibilityDescription: "Ajazz for Mac")
         image?.isTemplate = true
         placeholder.button?.image = image
         placeholder.menu = makeMenu()
@@ -423,7 +434,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(login)
         menu.addItem(.separator())
         menu.addItem(
-            withTitle: "Quit Ajazz Battery Monitor", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+            withTitle: "Quit Ajazz for Mac", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     }
 
     @objc private func openDockScreen() {

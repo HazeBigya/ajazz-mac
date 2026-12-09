@@ -1,15 +1,15 @@
 import Foundation
 
-/// Tiny append-only log at ~/Library/Logs/AjazzBatteryMonitor.log for diagnosing
+/// Tiny append-only log at ~/Library/Logs/AjazzForMac.log for diagnosing
 /// device behaviour. Trimmed to the last ~200 KB on launch.
 enum Log {
     private static let url: URL = {
         let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Logs", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("AjazzBatteryMonitor.log")
+        return dir.appendingPathComponent("AjazzForMac.log")
     }()
-    private static let queue = DispatchQueue(label: "ajazz-battery-monitor.log")
+    private static let queue = DispatchQueue(label: "ajazz-for-mac.log")
     private static let formatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
