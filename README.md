@@ -36,7 +36,7 @@ The AJ159 Apex charging dock has a small 128 × 128 colour screen. Ajazz's Windo
 - The dock only keeps showing a custom picture while the computer sends it a heartbeat about once a second, and forgets the picture when the heartbeat stops. So while a picture is set, the app sends that heartbeat and re-uploads the picture when the dock needs it again (app start, dock plugged in, Mac wakes from sleep). A still image takes about 7 seconds, a 30-frame GIF about 3 minutes.
 - **Show mouse battery on the picture** draws the battery level on a dark band at the bottom of still pictures. When the level changes, only that band is re-sent (about 1.5 seconds, at most every two minutes), because every upload briefly shows the dock's loading screen. A clock overlay was left out for the same reason: it would mean a loading flash every minute.
 - **Remove Picture** stops the heartbeat and the dock returns to its default screen.
-- **Keep Dock Clock in Sync** sets the dock's clock from the Mac on start, on plug-in, on wake, and hourly.
+- **Keep Dock Clock in Sync** (off by default) sets the clock on the dock's default screen from the Mac on start, on plug-in, on wake, and hourly. The dock keeps its own time, so this is only needed if it drifts. A custom picture replaces the default screen, clock included, on Windows as well.
 
 The heartbeat is the same status poll the battery read uses, and the Windows driver sends it at the same rate. It may cost the mouse a little battery, as it does on Windows. On the Mac it is negligible: measured on an Apple Silicon Mac with a picture set, the app used about 0.1% of one CPU core and 17 MB of memory.
 

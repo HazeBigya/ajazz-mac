@@ -84,7 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastClockSync: Date?  // only touched on hidQueue
     private let autoClockKey = "autoSyncDockClock"
     private var autoClock: Bool {
-        get { UserDefaults.standard.object(forKey: autoClockKey) as? Bool ?? true }
+        get { UserDefaults.standard.object(forKey: autoClockKey) as? Bool ?? false }
         set { UserDefaults.standard.set(newValue, forKey: autoClockKey) }
     }
     // Custom dock picture: the dock only shows it while it gets a heartbeat about
