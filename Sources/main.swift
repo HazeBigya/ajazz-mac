@@ -459,32 +459,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             withTitle: "Quit Ajazz for Mac", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     }
 
-    @objc private func openDockScreen() {
-        if dockWindow == nil {
-            let controller = DockScreenWindowController(hidQueue: hidQueue)
-            controller.onPictureChanged = { [weak self] justUploaded in
-                guard let self else { return }
-                self.hasPicture = DockScreen.savedPictureInfo() != nil
-                self.hidQueue.async {
-                    self.pictureLive = justUploaded
-                    self.lastUploadFailure = nil
-                    self.dockShownPercent = nil  // the window uploads the plain picture
-                    self.lastBandUpdate = nil    // so draw the battery on it right away
-                }
+    /// Both screen windows can upload to the dock (directly or via "also"), so both
+    /// tell the app when the saved dock picture changed.
+    private func makeScreenWindow(_ target: DockScreenWindowController.Target) -> DockScreenWindowController {
+        let controller = DockScreenWindowController(hidQueue: hidQueue, target: target)
+        controller.onPictureChanged = { [weak self] justUploaded in
+            guard let self else { return }
+            self.hasPicture = DockScreen.savedPictureInfo() != nil
+            self.hidQueue.async {
+                self.pictureLive = justUploaded
+                self.lastUploadFailure = nil
+                self.dockShownPercent = nil  // the window uploads the plain picture
+                self.lastBandUpdate = nil    // so draw the battery on it right away
             }
-            controller.onOverlayChanged = { [weak self] in
-                guard let self else { return }
-                self.hidQueue.async { self.lastBandUpdate = nil }
-            }
-            dockWindow = controller
         }
+        controller.onOverlayChanged = { [weak self] in
+            guard let self else { return }
+            self.hidQueue.async { self.lastBandUpdate = nil }
+        }
+        return controller
+    }
+
+    @objc private func openDockScreen() {
+        if dockWindow == nil { dockWindow = makeScreenWindow(.dock) }
         NSApp.activate(ignoringOtherApps: true)
         dockWindow?.showWindow(nil)
         dockWindow?.window?.makeKeyAndOrderFront(nil)
     }
 
     @objc private func openKeyboardScreen() {
-        if keyboardWindow == nil { keyboardWindow = DockScreenWindowController(hidQueue: hidQueue, target: .keyboard) }
+        if keyboardWindow == nil { keyboardWindow = makeScreenWindow(.keyboard) }
         NSApp.activate(ignoringOtherApps: true)
         keyboardWindow?.showWindow(nil)
         keyboardWindow?.window?.makeKeyAndOrderFront(nil)

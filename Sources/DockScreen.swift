@@ -464,6 +464,9 @@ final class DockScreenWindowController: NSWindowController, NSWindowDelegate {
     private let overlayCheckbox = NSButton(checkboxWithTitle: "Show mouse battery on the picture (still pictures)",
                                            target: nil, action: nil)
 
+    private let alsoCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private static let alsoKey = "uploadToBothScreens"
+
     /// Called on the main thread after the saved picture is set or removed.
     var onPictureChanged: ((_ justUploaded: Bool) -> Void)?
     /// Called on the main thread when the battery overlay is switched on or off.
@@ -533,6 +536,10 @@ final class DockScreenWindowController: NSWindowController, NSWindowDelegate {
         overlayCheckbox.action = #selector(toggleOverlay)
         overlayCheckbox.state = DockScreen.overlayEnabled ? .on : .off
 
+        alsoCheckbox.title = target == .dock ? "Also put it on the AK820 MAX keyboard" : "Also put it on the AJ159 Apex dock"
+        alsoCheckbox.state = UserDefaults.standard.bool(forKey: Self.alsoKey) ? .on : .off
+        alsoCheckbox.target = self
+        alsoCheckbox.action = #selector(toggleAlso)
         if target == .keyboard {
             uploadButton.title = "Upload to Keyboard"
             clockButton.title = "Sync Keyboard Clock"
@@ -541,7 +548,7 @@ final class DockScreenWindowController: NSWindowController, NSWindowDelegate {
             currentLabel.isHidden = true
         }
 
-        let stack = NSStackView(views: [preview, info, buttons, progressBar, status, overlayCheckbox, currentLabel, lower])
+        let stack = NSStackView(views: [preview, info, buttons, progressBar, status, alsoCheckbox, overlayCheckbox, currentLabel, lower])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 12
@@ -613,40 +620,49 @@ final class DockScreenWindowController: NSWindowController, NSWindowDelegate {
         uploadButton.isEnabled = true
     }
 
+    @objc private func toggleAlso() {
+        UserDefaults.standard.set(alsoCheckbox.state == .on, forKey: Self.alsoKey)
+    }
+
     @objc private func upload() {
         guard let p = prepared, !busy else { return }
         setBusy(true)
         progressBar.doubleValue = 0
         status.stringValue = "Uploading…"
         let name = preparedName
-        if target == .keyboard {
-            hidQueue.async { [weak self] in
+        let both = alsoCheckbox.state == .on
+        let order: [Target] = both ? [target, target == .dock ? .keyboard : .dock] : [target]
+        hidQueue.async { [weak self] in
+            var messages: [String] = []
+            var dockUpdated = false
+            for (index, screen) in order.enumerated() {
+                let share = 1.0 / Double(order.count)
+                let report: (Double) -> Void = { value in
+                    DispatchQueue.main.async { self?.progressBar.doubleValue = (Double(index) + value) * share }
+                }
                 do {
-                    try KeyboardScreen.upload(rgbaFrames: p.rgbaFrames, delayMs: p.delayMs) { value in
-                        DispatchQueue.main.async { self?.progressBar.doubleValue = value }
-                    }
-                    DispatchQueue.main.async {
-                        self?.finish("Done. If the keyboard shows its clock instead, press Fn+Del.")
+                    switch screen {
+                    case .dock:
+                        // The dock holds at most DockScreen.maxFrames frames.
+                        let frames = Array(p.frames.prefix(DockScreen.maxFrames))
+                        try DockScreen.upload(frames: frames, delayMs: p.delayMs, progress: report)
+                        try DockScreen.savePicture(name: name, frames: frames, delayMs: p.delayMs)
+                        dockUpdated = true
+                        messages.append("Dock: done, kept on screen while this app runs.")
+                    case .keyboard:
+                        try KeyboardScreen.upload(rgbaFrames: p.rgbaFrames, delayMs: p.delayMs, progress: report)
+                        messages.append("Keyboard: done. If it shows its clock, press Fn+Del.")
                     }
                 } catch {
-                    DispatchQueue.main.async { self?.finish(error.localizedDescription) }
+                    messages.append("\(screen == .dock ? "Dock" : "Keyboard"): \(error.localizedDescription)")
                 }
             }
-            return
-        }
-        hidQueue.async { [weak self] in
-            do {
-                try DockScreen.upload(frames: p.frames, delayMs: p.delayMs) { value in
-                    DispatchQueue.main.async { self?.progressBar.doubleValue = value }
-                }
-                try DockScreen.savePicture(name: name, frames: p.frames, delayMs: p.delayMs)
-                DispatchQueue.main.async {
-                    self?.finish("Done. The dock keeps showing it while this app is running.")
+            DispatchQueue.main.async {
+                self?.finish(messages.joined(separator: "\n"))
+                if dockUpdated {
                     self?.updateCurrentLabel()
                     self?.onPictureChanged?(true)
                 }
-            } catch {
-                DispatchQueue.main.async { self?.finish(error.localizedDescription) }
             }
         }
     }

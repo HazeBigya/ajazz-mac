@@ -76,6 +76,10 @@ defaults delete io.github.hazebigya.ajazz-mac
 
 Quit the app from its menu first.
 
+## Both screens at once
+
+Each screen window has an **Also put it on the …** checkbox. With it ticked, one upload goes to the dock and the keyboard (a GIF is cut to 30 frames for the dock). The choice is remembered.
+
 ## AK820 MAX keyboard screen
 
 With the AK820 MAX connected by USB cable (`0C45:8009`, reports itself as "AK820 MAX"), the menu shows **Keyboard Screen…**:
