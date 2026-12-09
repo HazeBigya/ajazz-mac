@@ -7,7 +7,11 @@ APP="build/Ajazz for Mac.app"
 rm -rf build
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-swiftc -O Sources/*.swift -o "$APP/Contents/MacOS/AjazzForMac"
+# Universal binary: Apple Silicon and Intel, macOS 13+.
+swiftc -O -target arm64-apple-macos13 Sources/*.swift -o build/AjazzForMac-arm64
+swiftc -O -target x86_64-apple-macos13 Sources/*.swift -o build/AjazzForMac-x86_64
+lipo -create build/AjazzForMac-arm64 build/AjazzForMac-x86_64 -output "$APP/Contents/MacOS/AjazzForMac"
+rm build/AjazzForMac-arm64 build/AjazzForMac-x86_64
 cp Info.plist "$APP/Contents/Info.plist"
 
 # App icon: draw 1024px master, scale into an iconset, pack as .icns
