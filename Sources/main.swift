@@ -95,12 +95,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var pictureLive = false        // hidQueue: the dock currently holds our picture
     private var lastUploadFailure: Date?   // hidQueue
     private let uploadRetryDelay: TimeInterval = 60
+    private var dockShownPercent: Int?     // hidQueue: battery level currently drawn on the dock
+    private var lastBandUpdate: Date?      // hidQueue
+    /// Each band update flashes the dock's loading screen, so limit how often it happens.
+    private let bandUpdateInterval: TimeInterval = 120
+
+    /// Battery level to draw on the dock picture, or nil for none.
+    private var overlayPercent: Int? {
+        guard DockScreen.overlayEnabled else { return nil }
+        return devices.first(where: { $0.spec.id == "aj159-apex" })?.lastPercent
+    }
 
     private var dockDeviceEnabled: Bool {
         devices.first(where: { $0.spec.id == "aj159-apex" })?.enabled ?? false
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Log.trim()
+        Log.write("launch, saved picture: \(DockScreen.savedPictureInfo()?.name ?? "none")")
         devices = allDevices.map(DeviceState.init)
         for state in devices { state.item.menu = makeMenu() }
 
@@ -132,6 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func wokeUp() {
+        Log.write("mac woke")
         hidQueue.async { [weak self] in
             self?.lastClockSync = nil  // re-sync the dock clock after sleep
             self?.pictureLive = false  // the dock dropped the picture while the Mac slept
@@ -143,21 +156,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func heartbeatTick() {
         guard hasPicture, dockDeviceEnabled, !heartbeatPending else { return }
         heartbeatPending = true
+        let percent = overlayPercent
         hidQueue.async { [weak self] in
             guard let self else { return }
             do {
                 try DockScreen.heartbeat()
                 let mayRetry = self.lastUploadFailure.map { Date().timeIntervalSince($0) > self.uploadRetryDelay } ?? true
                 if !self.pictureLive, mayRetry, let saved = DockScreen.loadSavedFrames() {
+                    // Full send. The battery overlay is drawn on still pictures only.
+                    let still = saved.frames.count == 1
+                    let frames = still ? [DockScreen.compose(background: saved.frames[0], percent: percent)] : saved.frames
+                    Log.write("upload start (\(frames.count) frame(s), battery \(still ? percent.map { "\($0)%" } ?? "off" : "off"))")
+                    let start = Date()
                     do {
-                        try DockScreen.upload(frames: saved.frames, delayMs: saved.delayMs) { _ in }
+                        try DockScreen.upload(frames: frames, delayMs: saved.delayMs) { _ in }
                         self.pictureLive = true
                         self.lastUploadFailure = nil
+                        self.dockShownPercent = still ? percent : nil
+                        self.lastBandUpdate = Date()
+                        Log.write(String(format: "upload done in %.1fs", Date().timeIntervalSince(start)))
                     } catch {
                         self.lastUploadFailure = Date()
+                        Log.write("upload failed: \(error.localizedDescription)")
                     }
+                } else if self.pictureLive, percent != self.dockShownPercent,
+                          self.lastBandUpdate.map({ Date().timeIntervalSince($0) > self.bandUpdateInterval }) ?? true,
+                          let saved = DockScreen.loadSavedFrames(), saved.frames.count == 1 {
+                    // Battery changed: re-send only the bottom band.
+                    let frame = DockScreen.compose(background: saved.frames[0], percent: percent)
+                    let band = DockScreen.extract(frame, region: DockScreen.batteryRegion)
+                    do {
+                        try DockScreen.upload(frames: [band], delayMs: 0, region: DockScreen.batteryRegion) { _ in }
+                        self.dockShownPercent = percent
+                        Log.write("battery band updated: \(percent.map { "\($0)%" } ?? "off")")
+                    } catch {
+                        Log.write("battery band update failed: \(error.localizedDescription)")
+                    }
+                    self.lastBandUpdate = Date()
                 }
             } catch {
+                if self.pictureLive { Log.write("heartbeat failed: \(error.localizedDescription)") }
                 self.pictureLive = false  // dock gone; it will need the picture again
             }
             DispatchQueue.main.async { self.heartbeatPending = false }
@@ -182,7 +220,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hidQueue.async { [weak self] in
             if syncClock, let self {
                 let due = self.lastClockSync.map { Date().timeIntervalSince($0) > self.clockSyncInterval } ?? true
-                if due, (try? DockScreen.syncClock()) != nil { self.lastClockSync = Date() }
+                if due, (try? DockScreen.syncClock()) != nil {
+                    self.lastClockSync = Date()
+                    Log.write("dock clock synced")
+                }
             }
             for spec in specs {
                 let reading = HID.read(spec)
@@ -210,6 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let changed: IOHIDDeviceCallback = { context, _, _, _ in
             guard let context else { return }
             let me = Unmanaged<AppDelegate>.fromOpaque(context).takeUnretainedValue()
+            Log.write("receiver plugged in or removed")
             me.hidQueue.async {
                 me.lastClockSync = nil  // a freshly plugged dock needs the time
                 me.pictureLive = false  // and the picture
@@ -387,7 +429,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.hidQueue.async {
                     self.pictureLive = justUploaded
                     self.lastUploadFailure = nil
+                    self.dockShownPercent = nil  // the window uploads the plain picture
+                    self.lastBandUpdate = nil    // so draw the battery on it right away
                 }
+            }
+            controller.onOverlayChanged = { [weak self] in
+                guard let self else { return }
+                self.hidQueue.async { self.lastBandUpdate = nil }
             }
             dockWindow = controller
         }

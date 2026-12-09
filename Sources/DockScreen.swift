@@ -46,15 +46,36 @@ enum DockScreen {
 
     // MARK: Low level
 
+    // One kept-open connection, so the once-a-second heartbeat does not set up
+    // a new HID session every time. Dropped on any error and reopened on the
+    // next call (covers unplug/replug). Callers must use a single serial queue.
+    private static var openManager: IOHIDManager?
+    private static var openDevice: IOHIDDevice?
+
+    private static func closeDock() {
+        if let manager = openManager { IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone)) }
+        openManager = nil
+        openDevice = nil
+    }
+
     private static func withDock<T>(_ body: (IOHIDDevice) throws -> T) throws -> T {
-        let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
-        IOHIDManagerSetDeviceMatching(manager, matching as CFDictionary)
-        IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
-        defer { IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone)) }
-        guard let device = (IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice>)?.first else {
-            throw DockError.notConnected
+        if openDevice == nil {
+            let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+            IOHIDManagerSetDeviceMatching(manager, matching as CFDictionary)
+            IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+            guard let device = (IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice>)?.first else {
+                IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+                throw DockError.notConnected
+            }
+            openManager = manager
+            openDevice = device
         }
-        return try body(device)
+        do {
+            return try body(openDevice!)
+        } catch {
+            closeDock()
+            throw error
+        }
     }
 
     private static func packet(_ head: [UInt8]) -> [UInt8] {
@@ -102,8 +123,15 @@ enum DockScreen {
     /// The dock only keeps showing an uploaded picture while this arrives about
     /// once a second; without it the screen falls back to its default, and the
     /// picture has to be uploaded again.
-    static func heartbeat() throws {
-        try withDock { device in try send(device, packet([0xF7])) }
+    /// Sends the poll and reads the status back, exactly like the battery read
+    /// (a poll without the read-back did not keep the picture up reliably).
+    @discardableResult
+    static func heartbeat() throws -> [UInt8] {
+        try withDock { device in
+            try send(device, packet([0xF7]))
+            usleep(40_000)
+            return try receive(device)
+        }
     }
 
     static func syncClock(_ date: Date = Date()) throws {
@@ -124,20 +152,34 @@ enum DockScreen {
 
     /// Uploads frames (each `frameBytes` long, already in dock pixel format).
     /// `progress` is called from the calling thread with 0...1.
-    static func upload(frames: [[UInt8]], delayMs: Int, progress: (Double) -> Void) throws {
+    /// A screen rectangle in dock pixels; `right` and `bottom` are exclusive.
+    struct Region: Equatable {
+        var left = 0, top = 0, right = 128, bottom = 128
+        static let full = Region()
+        var byteCount: Int { (right - left) * (bottom - top) * 2 }
+    }
+
+    /// `frames` must each be `region.byteCount` long, column by column within the region.
+    static func upload(frames: [[UInt8]], delayMs: Int, region: Region = .full,
+                       progress: (Double) -> Void) throws {
         precondition(!frames.isEmpty && frames.count <= maxFrames)
         let count = UInt8(frames.count)
         let delay = UInt8(frames.count > 1 ? min(max(delayMs, 10), 255) : 0)
+        let bytes = region.byteCount
 
         try withDock { device in
             // 1. Handshake; do not write any image data unless the dock says it is ready.
             var hello = packet([0xA5, 0, count, delay,
-                                UInt8(frameBytes & 0xFF), UInt8((frameBytes >> 8) & 0xFF), 0])
+                                UInt8(bytes & 0xFF), UInt8((bytes >> 8) & 0xFF), 0])
             sign(&hello)
-            hello[8] = 0
-            hello[9] = 0
-            hello[10] = UInt8(side)
-            hello[11] = UInt8(side)
+            hello[8] = UInt8(region.left & 0xFF)
+            hello[9] = UInt8(region.top & 0xFF)
+            hello[10] = UInt8(region.right & 0xFF)
+            hello[11] = UInt8(region.bottom & 0xFF)
+            hello[12] = UInt8(region.left >> 8)
+            hello[13] = UInt8(region.top >> 8)
+            hello[14] = UInt8(region.right >> 8)
+            hello[15] = UInt8(region.bottom >> 8)
             var ready = false
             for _ in 0..<10 {
                 try send(device, hello)
@@ -151,7 +193,7 @@ enum DockScreen {
             usleep(100_000)
 
             // 2. Pixel data.
-            let chunksPerFrame = (frameBytes + chunkSize - 1) / chunkSize
+            let chunksPerFrame = (bytes + chunkSize - 1) / chunkSize
             let total = Double(chunksPerFrame * frames.count)
             for (f, frame) in frames.enumerated() {
                 for c in 0..<chunksPerFrame {
@@ -212,6 +254,93 @@ enum DockScreen {
     static func deleteSavedPicture() {
         try? FileManager.default.removeItem(at: metaURL)
         try? FileManager.default.removeItem(at: framesURL)
+    }
+
+    // MARK: Battery overlay
+
+    /// Bottom band the battery is drawn into; re-sent alone when the level changes.
+    static let batteryRegion = Region(left: 0, top: 100, right: 128, bottom: 128)
+
+    static let overlayKey = "dockBatteryOverlay"
+    static var overlayEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: overlayKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: overlayKey) }
+    }
+
+    /// Background frame (dock format) with the battery drawn on top, as a full dock-format frame.
+    /// With `percent == nil` the background is returned unchanged.
+    static func compose(background: [UInt8], percent: Int?) -> [UInt8] {
+        guard let percent else { return background }
+        var rgba = fromDockFormat(background)
+        rgba.withUnsafeMutableBytes { raw in
+            guard let ctx = CGContext(
+                data: raw.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+            // Memory row 0 is the top of the screen; in CG user space y = 0 is the bottom.
+            let bandHeight = CGFloat(batteryRegion.bottom - batteryRegion.top)
+            ctx.setFillColor(CGColor(gray: 0, alpha: 0.6))
+            ctx.fill(CGRect(x: 0, y: 0, width: CGFloat(side), height: bandHeight))
+
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+            let color: NSColor = percent <= 10 ? .systemRed : (percent <= 20 ? .systemOrange : .systemGreen)
+            let symbolName = percent > 87 ? "battery.100percent" : percent > 62 ? "battery.75percent"
+                : percent > 37 ? "battery.50percent" : percent > 12 ? "battery.25percent" : "battery.0percent"
+            let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [.white, color]))
+            let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+                .withSymbolConfiguration(config)
+            let text = NSAttributedString(string: "\(percent)%", attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 17, weight: .bold),
+                .foregroundColor: NSColor.white,
+            ])
+            let textSize = text.size()
+            let symbolSize = symbol?.size ?? .zero
+            let gap: CGFloat = symbol == nil ? 0 : 5
+            let totalWidth = symbolSize.width + gap + textSize.width
+            var x = (CGFloat(side) - totalWidth) / 2
+            if let symbol {
+                symbol.draw(in: CGRect(x: x, y: (bandHeight - symbolSize.height) / 2,
+                                       width: symbolSize.width, height: symbolSize.height))
+                x += symbolSize.width + gap
+            }
+            text.draw(at: CGPoint(x: x, y: (bandHeight - textSize.height) / 2))
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        return toDockFormat(rgba)
+    }
+
+    /// Cuts a region out of a full dock-format frame (column by column).
+    static func extract(_ frame: [UInt8], region: Region) -> [UInt8] {
+        var out = [UInt8]()
+        out.reserveCapacity(region.byteCount)
+        for x in region.left..<region.right {
+            let column = x * side
+            for y in region.top..<region.bottom {
+                let i = (column + y) * 2
+                out.append(frame[i])
+                out.append(frame[i + 1])
+            }
+        }
+        return out
+    }
+
+    /// Dock format (column-major RGB565 BE) back to row-major RGBA.
+    private static func fromDockFormat(_ frame: [UInt8]) -> [UInt8] {
+        var rgba = [UInt8](repeating: 255, count: side * side * 4)
+        for x in 0..<side {
+            for y in 0..<side {
+                let i = (x * side + y) * 2
+                let v = (UInt16(frame[i]) << 8) | UInt16(frame[i + 1])
+                let o = (y * side + x) * 4
+                let r = UInt8((v >> 11) & 0x1F), g = UInt8((v >> 5) & 0x3F), b = UInt8(v & 0x1F)
+                rgba[o] = (r << 3) | (r >> 2)
+                rgba[o + 1] = (g << 2) | (g >> 4)
+                rgba[o + 2] = (b << 3) | (b >> 2)
+            }
+        }
+        return rgba
     }
 
     // MARK: Image conversion
@@ -319,8 +448,13 @@ final class DockScreenWindowController: NSWindowController, NSWindowDelegate {
     private let removeButton = NSButton(title: "Remove Picture", target: nil, action: nil)
     private let currentLabel = NSTextField(labelWithString: "")
 
+    private let overlayCheckbox = NSButton(checkboxWithTitle: "Show mouse battery on the picture (still pictures)",
+                                           target: nil, action: nil)
+
     /// Called on the main thread after the saved picture is set or removed.
     var onPictureChanged: ((_ justUploaded: Bool) -> Void)?
+    /// Called on the main thread when the battery overlay is switched on or off.
+    var onOverlayChanged: (() -> Void)?
 
     private var prepared: DockScreen.Prepared?
     private var preparedName = ""
@@ -330,7 +464,7 @@ final class DockScreenWindowController: NSWindowController, NSWindowDelegate {
 
     init(hidQueue: DispatchQueue) {
         self.hidQueue = hidQueue
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 470),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 520),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "AJ159 Apex Dock Screen"
         window.isReleasedWhenClosed = false
@@ -381,7 +515,11 @@ final class DockScreenWindowController: NSWindowController, NSWindowDelegate {
         buttons.spacing = 8
         let lower = NSStackView(views: [removeButton, clockButton])
         lower.spacing = 8
-        let stack = NSStackView(views: [preview, info, buttons, progressBar, status, currentLabel, lower])
+        overlayCheckbox.target = self
+        overlayCheckbox.action = #selector(toggleOverlay)
+        overlayCheckbox.state = DockScreen.overlayEnabled ? .on : .off
+
+        let stack = NSStackView(views: [preview, info, buttons, progressBar, status, overlayCheckbox, currentLabel, lower])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 12
@@ -478,6 +616,11 @@ final class DockScreenWindowController: NSWindowController, NSWindowDelegate {
             }
             DispatchQueue.main.async { self?.status.stringValue = message }
         }
+    }
+
+    @objc private func toggleOverlay() {
+        DockScreen.overlayEnabled = overlayCheckbox.state == .on
+        onOverlayChanged?()
     }
 
     @objc private func removePicture() {
