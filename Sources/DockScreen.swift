@@ -347,14 +347,15 @@ enum DockScreen {
 
     struct Prepared {
         var previews: [NSImage]
-        var frames: [[UInt8]]
+        var frames: [[UInt8]]       // dock format
+        var rgbaFrames: [[UInt8]]   // 128x128 RGBA, top row first
         var delayMs: Int
         var droppedFrames: Bool
     }
 
     /// Loads a still image or animated GIF, crops it to a centred square,
     /// scales to 128x128 and converts to the dock's pixel format.
-    static func prepare(url: URL) -> Prepared? {
+    static func prepare(url: URL, maxFrames: Int = DockScreen.maxFrames) -> Prepared? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let total = CGImageSourceGetCount(source)
         guard total > 0 else { return nil }
@@ -372,15 +373,17 @@ enum DockScreen {
 
         var previews: [NSImage] = []
         var frames: [[UInt8]] = []
+        var rgbaFrames: [[UInt8]] = []
         for i in stride(from: 0, to: total, by: step) {
             guard let image = CGImageSourceCreateImageAtIndex(source, i, nil),
                   let rgba = render(image) else { continue }
             frames.append(toDockFormat(rgba))
+            rgbaFrames.append(rgba)
             previews.append(preview(rgba))
             if frames.count == maxFrames { break }
         }
         guard !frames.isEmpty else { return nil }
-        return Prepared(previews: previews, frames: frames,
+        return Prepared(previews: previews, frames: frames, rgbaFrames: rgbaFrames,
                         delayMs: Int((delay * Double(step) * 1000).rounded()),
                         droppedFrames: step > 1)
     }
@@ -437,7 +440,11 @@ enum DockScreen {
 // MARK: - Window
 
 final class DockScreenWindowController: NSWindowController, NSWindowDelegate {
+    /// Which screen this window drives.
+    enum Target { case dock, keyboard }
+
     private let hidQueue: DispatchQueue
+    private let target: Target
     private let preview = NSImageView()
     private let info = NSTextField(labelWithString: "")
     private let status = NSTextField(wrappingLabelWithString: "")
@@ -462,11 +469,12 @@ final class DockScreenWindowController: NSWindowController, NSWindowDelegate {
     private var frameIndex = 0
     private var busy = false
 
-    init(hidQueue: DispatchQueue) {
+    init(hidQueue: DispatchQueue, target: Target = .dock) {
         self.hidQueue = hidQueue
+        self.target = target
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 520),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = "AJ159 Apex Dock Screen"
+        window.title = target == .dock ? "AJ159 Apex Dock Screen" : "AK820 MAX Keyboard Screen"
         window.isReleasedWhenClosed = false
         super.init(window: window)
         window.delegate = self
@@ -519,6 +527,14 @@ final class DockScreenWindowController: NSWindowController, NSWindowDelegate {
         overlayCheckbox.action = #selector(toggleOverlay)
         overlayCheckbox.state = DockScreen.overlayEnabled ? .on : .off
 
+        if target == .keyboard {
+            uploadButton.title = "Upload to Keyboard"
+            clockButton.title = "Sync Keyboard Clock"
+            removeButton.isHidden = true
+            overlayCheckbox.isHidden = true
+            currentLabel.isHidden = true
+        }
+
         let stack = NSStackView(views: [preview, info, buttons, progressBar, status, overlayCheckbox, currentLabel, lower])
         stack.orientation = .vertical
         stack.alignment = .centerX
@@ -538,8 +554,14 @@ final class DockScreenWindowController: NSWindowController, NSWindowDelegate {
 
     private func refreshVersion() {
         hidQueue.async { [weak self] in
-            let text = (try? DockScreen.firmwareVersion()).map { "Dock connected · screen firmware v\($0)" }
-                ?? "Dock not connected"
+            let text: String
+            if self?.target == .keyboard {
+                text = (try? KeyboardScreen.firmwareVersion()).map { "Keyboard connected · firmware v\($0)" }
+                    ?? "AK820 MAX not connected by USB cable"
+            } else {
+                text = (try? DockScreen.firmwareVersion()).map { "Dock connected · screen firmware v\($0)" }
+                    ?? "Dock not connected"
+            }
             DispatchQueue.main.async { if self?.prepared == nil { self?.info.stringValue = text } }
         }
     }
@@ -553,7 +575,7 @@ final class DockScreenWindowController: NSWindowController, NSWindowDelegate {
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        guard let result = DockScreen.prepare(url: url) else {
+        guard let result = DockScreen.prepare(url: url, maxFrames: target == .dock ? DockScreen.maxFrames : KeyboardScreen.maxFrames) else {
             status.stringValue = "Could not read that file as an image."
             return
         }
@@ -572,13 +594,16 @@ final class DockScreenWindowController: NSWindowController, NSWindowDelegate {
             animation = t
         }
         let n = result.frames.count
-        let seconds = Int((Double(n) * 586 * 0.0095).rounded(.up))
+        let seconds = target == .dock ? Int((Double(n) * 586 * 0.0095).rounded(.up)) : max(2, n * 8 / 10)
         info.stringValue = n == 1
             ? "\(url.lastPathComponent) · still image"
             : "\(url.lastPathComponent) · \(n) frames, \(result.delayMs) ms each"
             + (result.droppedFrames ? " (thinned to fit)" : "")
-        status.stringValue = "Upload takes about \(seconds) s. The dock forgets the picture whenever it loses "
-            + "power or the Mac sleeps, so the app re-sends it then, which takes the same time."
+        status.stringValue = target == .dock
+            ? "Upload takes about \(seconds) s. The dock forgets the picture whenever it loses "
+                + "power or the Mac sleeps, so the app re-sends it then, which takes the same time."
+            : "Upload takes about \(seconds) s. The keyboard keeps the picture, even unplugged. "
+                + "If you don't see it, press Fn+Del to switch to the picture page."
         uploadButton.isEnabled = true
     }
 
@@ -588,6 +613,21 @@ final class DockScreenWindowController: NSWindowController, NSWindowDelegate {
         progressBar.doubleValue = 0
         status.stringValue = "Uploading…"
         let name = preparedName
+        if target == .keyboard {
+            hidQueue.async { [weak self] in
+                do {
+                    try KeyboardScreen.upload(rgbaFrames: p.rgbaFrames, delayMs: p.delayMs) { value in
+                        DispatchQueue.main.async { self?.progressBar.doubleValue = value }
+                    }
+                    DispatchQueue.main.async {
+                        self?.finish("Done. If the keyboard shows its clock instead, press Fn+Del.")
+                    }
+                } catch {
+                    DispatchQueue.main.async { self?.finish(error.localizedDescription) }
+                }
+            }
+            return
+        }
         hidQueue.async { [weak self] in
             do {
                 try DockScreen.upload(frames: p.frames, delayMs: p.delayMs) { value in
@@ -606,10 +646,11 @@ final class DockScreenWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func syncClock() {
+        let keyboard = target == .keyboard
         hidQueue.async { [weak self] in
             let message: String
             do {
-                try DockScreen.syncClock()
+                if keyboard { try KeyboardScreen.syncClock() } else { try DockScreen.syncClock() }
                 message = "Clock set to \(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium))."
             } catch {
                 message = error.localizedDescription

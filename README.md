@@ -74,6 +74,16 @@ defaults delete io.github.hazebigya.ajazz-mac
 
 Quit the app from its menu first.
 
+## AK820 MAX keyboard screen
+
+With the AK820 MAX connected by USB cable (`0C45:8009`, reports itself as "AK820 MAX"), the menu shows **Keyboard Screen…**:
+
+- Upload a picture or GIF (up to 60 frames) to the keyboard's 128 × 128 screen. The keyboard stores it, so nothing runs in the background afterwards, and it stays when unplugged. A still image takes about 2 seconds.
+- **Sync Keyboard Clock** sets the keyboard's clock. This is manual on purpose: setting the time also switches the screen to its clock page.
+- If the keyboard keeps showing its clock after an upload, press **Fn+Del** to switch to the picture page.
+
+Tested on firmware 1.06: clock, still image and a 4-frame animation, each confirmed by the keyboard at every step. The AK820 Pro shares the USB ID but uses different image framing, so the app refuses it. Keyboard shortcuts for the screen, from Ajazz's AK820 Pro manual (the MAX appears to match): **Fn+Del** picture/main page, **Fn+Home** screen off/on, **Fn+knob** settings menu (press the knob to confirm), **Fn+Space** held 3 to 5 seconds factory reset.
+
 ## How it works
 
 The receivers expose a vendor-specific HID collection next to the normal mouse or keyboard one. The app talks to that collection with IOKit, the same channel the vendor's Windows software uses. No driver or kernel extension is involved.
@@ -95,6 +105,8 @@ A percent of zero means the 2.4G link is down.
 
 The sources are listed in [`Sources/DockScreen.swift`](Sources/DockScreen.swift).
 
+**AK820 MAX screen** (control pipe `FF13:0001`, 64-byte feature reports, about 35 ms between every write and read): commands are `04 <cmd> <sub> 00 00 00 00 00 <arg lo> <arg hi>`, confirmed by an echo with byte 3 = `01`. Clock: `18`, `28`, then data `00 01 5A <yy> <mm> <dd> <hh> <mm> <ss> 00 <weekday> … AA 55`, then save `02`. Image: `18`, `72` (sub 1, chunk count), then 4096-byte output reports on the data pipe `FF68:0061` (each answered `01 5A 02`), then `02`. Payload: 256-byte `FF` header (`[0]` frames, `[1+i]` delay in 2 ms units), then RGB565 little-endian row by row. Details in [`Sources/KeyboardScreen.swift`](Sources/KeyboardScreen.swift).
+
 **AK820 MAX** (SONiX firmware, collection `FF60:0061`, 32-byte reports):
 
 - Send output report `20 01 00 … <sum>`, where the last byte is the sum of the first 31.
@@ -106,7 +118,7 @@ Everything device-specific lives in [`Sources/Devices.swift`](Sources/Devices.sw
 
 ## Roadmap
 
-The plan is for one app to cover Ajazz devices on macOS. Done: battery, AJ159 Apex dock picture and clock. Next: the AK820 MAX keyboard screen and clock.
+The plan is for one app to cover Ajazz devices on macOS. Done: battery, AJ159 Apex dock picture, AK820 MAX keyboard screen and clock.
 
 `make-test-image.swift` draws a test card with coloured corners and an arrow, which shows at a glance whether a screen upload comes out rotated or mirrored.
 
@@ -116,6 +128,7 @@ The protocols were worked out by other people:
 
 - Mouse battery read and dock clock: [Aiacos/ajazz-control-center](https://github.com/Aiacos/ajazz-control-center).
 - Dock screen upload: [alejpaa/open-ajazz](https://github.com/alejpaa/open-ajazz), checked against the vendor driver code in [RieGan/rongyuan-kb-software](https://github.com/RieGan/rongyuan-kb-software). The heartbeat requirement was found by testing on hardware for this project.
+- Keyboard screen and clock: [BakulBd/OpenKey](https://github.com/BakulBd/OpenKey) (sonix-feature protocol).
 - Keyboard battery read: [krisgfx9/Wireless-Device-Battery-Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor) and the projects it cites, including [donglover69/sonix-keyboard-studio](https://github.com/donglover69/sonix-keyboard-studio).
 
 The code here is an independent implementation.

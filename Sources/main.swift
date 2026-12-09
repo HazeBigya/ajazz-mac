@@ -80,6 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // Dock screen (AJ159 Apex)
     private var dockWindow: DockScreenWindowController?
+    private var keyboardWindow: DockScreenWindowController?
     private let clockSyncInterval: TimeInterval = 60 * 60
     private var lastClockSync: Date?  // only touched on hidQueue
     private let autoClockKey = "autoSyncDockClock"
@@ -410,6 +411,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(.separator())
         }
 
+        if KeyboardScreen.isConnected {
+            menu.addItem(withTitle: "Keyboard Screen…", action: #selector(openKeyboardScreen), keyEquivalent: "k").target = self
+            menu.addItem(.separator())
+        }
+
         menu.addItem(withTitle: "Refresh Now", action: #selector(refresh), keyEquivalent: "r").target = self
         let login = NSMenuItem(title: "Launch at Login", action: #selector(toggleLogin), keyEquivalent: "")
         login.target = self
@@ -442,6 +448,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.activate(ignoringOtherApps: true)
         dockWindow?.showWindow(nil)
         dockWindow?.window?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func openKeyboardScreen() {
+        if keyboardWindow == nil { keyboardWindow = DockScreenWindowController(hidQueue: hidQueue, target: .keyboard) }
+        NSApp.activate(ignoringOtherApps: true)
+        keyboardWindow?.showWindow(nil)
+        keyboardWindow?.window?.makeKeyAndOrderFront(nil)
     }
 
     @objc private func toggleAutoClock() {
