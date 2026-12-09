@@ -26,7 +26,20 @@ Bluetooth and wired modes are not covered. In Bluetooth mode macOS usually shows
 - Lets you switch each device on or off under **Devices** in the menu.
 - Starts at login (can be switched off in the menu).
 
-It only reads. It never changes a setting on the device.
+Battery monitoring only reads. It never changes a setting on the device.
+
+## AJ159 Apex dock screen
+
+The AJ159 Apex charging dock has a small 128 × 128 colour screen. Ajazz's Windows driver can put your own picture on it, but the picture disappears as soon as the driver is not running, so on a Mac the dock always shows its default screen. This app does the driver's job on macOS:
+
+- **Dock Screen…** in the menu opens a window where you pick a picture or GIF (cropped to a square, up to 30 frames), preview it, and upload it.
+- The dock only keeps showing a custom picture while the computer sends it a heartbeat about once a second, and forgets the picture when the heartbeat stops. So while a picture is set, the app sends that heartbeat and re-uploads the picture when the dock needs it again (app start, dock plugged in, Mac wakes from sleep). A still image takes about 7 seconds, a 30-frame GIF about 3 minutes.
+- **Remove Picture** stops the heartbeat and the dock returns to its default screen.
+- **Keep Dock Clock in Sync** sets the dock's clock from the Mac on start, on plug-in, on wake, and hourly.
+
+The heartbeat is the same status poll the battery read uses, and the Windows driver sends it at the same rate. It may cost the mouse a little battery, as it does on Windows.
+
+Uploading writes to the dock. It has worked on the author's dock (screen firmware 1.04), but it is your hardware, so use it at your own risk.
 
 ## Install
 
@@ -72,6 +85,15 @@ The receivers expose a vendor-specific HID collection next to the normal mouse o
 
 A percent of zero means the 2.4G link is down.
 
+**AJ159 Apex dock screen** (same collection, 64-byte feature reports, checksum at byte 7 = `255 - (sum of bytes 0..6 & 0xFF)`):
+
+- Clock `0x28`: `28 00 00 00 00 00 00 <ck> <yearHi> <yearLo> <month> <day> <hour> <min> <sec>`.
+- Screen firmware `0xAD`: reply `AD <lo> <hi>`.
+- Upload: handshake `A5 00 <frames> <delay> 00 80 00 <ck> 00 00 80 80`, repeated until the reply's byte 1 is `01`; then per frame 586 chunks `25 <frame> <frames> <delay> <idxLo> <idxHi> <len> <ck> <56 bytes>`. Pixels are RGB565, big-endian, column by column.
+- Keep-alive: `F7` about once a second, or the dock drops the picture.
+
+The sources are listed in [`Sources/DockScreen.swift`](Sources/DockScreen.swift).
+
 **AK820 MAX** (SONiX firmware, collection `FF60:0061`, 32-byte reports):
 
 - Send output report `20 01 00 … <sum>`, where the last byte is the sum of the first 31.
@@ -83,13 +105,16 @@ Everything device-specific lives in [`Sources/Devices.swift`](Sources/Devices.sw
 
 ## Roadmap
 
-The repository is named `ajazz-mac` because the plan is to grow past battery monitoring, starting with customizing the small displays on the mouse and keyboard. None of that exists yet.
+The plan is for one app to cover Ajazz devices on macOS. Done: battery, AJ159 Apex dock picture and clock. Next: the AK820 MAX keyboard screen and clock.
+
+`make-test-image.swift` draws a test card with coloured corners and an arrow, which shows at a glance whether a screen upload comes out rotated or mirrored.
 
 ## Credits
 
 The protocols were worked out by other people:
 
-- Mouse battery read: [Aiacos/ajazz-control-center](https://github.com/Aiacos/ajazz-control-center) (AJ-series battery notes).
+- Mouse battery read and dock clock: [Aiacos/ajazz-control-center](https://github.com/Aiacos/ajazz-control-center).
+- Dock screen upload: [alejpaa/open-ajazz](https://github.com/alejpaa/open-ajazz), checked against the vendor driver code in [RieGan/rongyuan-kb-software](https://github.com/RieGan/rongyuan-kb-software). The heartbeat requirement was found by testing on hardware for this project.
 - Keyboard battery read: [krisgfx9/Wireless-Device-Battery-Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor) and the projects it cites, including [donglover69/sonix-keyboard-studio](https://github.com/donglover69/sonix-keyboard-studio).
 
 The code here is an independent implementation.

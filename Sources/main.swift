@@ -78,6 +78,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var hotplugManager: IOHIDManager?
     private var timer: Timer?
 
+    // Dock screen (AJ159 Apex)
+    private var dockWindow: DockScreenWindowController?
+    private let clockSyncInterval: TimeInterval = 60 * 60
+    private var lastClockSync: Date?  // only touched on hidQueue
+    private let autoClockKey = "autoSyncDockClock"
+    private var autoClock: Bool {
+        get { UserDefaults.standard.object(forKey: autoClockKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: autoClockKey) }
+    }
+    // Custom dock picture: the dock only shows it while it gets a heartbeat about
+    // once a second, and forgets it when the heartbeat stops (sleep, unplug, quit).
+    private var hasPicture = DockScreen.savedPictureInfo() != nil
+    private var heartbeatTimer: Timer?
+    private var heartbeatPending = false   // main thread
+    private var pictureLive = false        // hidQueue: the dock currently holds our picture
+    private var lastUploadFailure: Date?   // hidQueue
+    private let uploadRetryDelay: TimeInterval = 60
+
+    private var dockDeviceEnabled: Bool {
+        devices.first(where: { $0.spec.id == "aj159-apex" })?.enabled ?? false
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         devices = allDevices.map(DeviceState.init)
         for state in devices { state.item.menu = makeMenu() }
@@ -100,8 +122,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
 
+        let beat = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.heartbeatTick() }
+        beat.tolerance = 0.2
+        RunLoop.main.add(beat, forMode: .common)
+        heartbeatTimer = beat
+
         NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(refresh), name: NSWorkspace.didWakeNotification, object: nil)
+            self, selector: #selector(wokeUp), name: NSWorkspace.didWakeNotification, object: nil)
+    }
+
+    @objc private func wokeUp() {
+        hidQueue.async { [weak self] in
+            self?.lastClockSync = nil  // re-sync the dock clock after sleep
+            self?.pictureLive = false  // the dock dropped the picture while the Mac slept
+            self?.lastUploadFailure = nil
+        }
+        refresh()
+    }
+
+    private func heartbeatTick() {
+        guard hasPicture, dockDeviceEnabled, !heartbeatPending else { return }
+        heartbeatPending = true
+        hidQueue.async { [weak self] in
+            guard let self else { return }
+            do {
+                try DockScreen.heartbeat()
+                let mayRetry = self.lastUploadFailure.map { Date().timeIntervalSince($0) > self.uploadRetryDelay } ?? true
+                if !self.pictureLive, mayRetry, let saved = DockScreen.loadSavedFrames() {
+                    do {
+                        try DockScreen.upload(frames: saved.frames, delayMs: saved.delayMs) { _ in }
+                        self.pictureLive = true
+                        self.lastUploadFailure = nil
+                    } catch {
+                        self.lastUploadFailure = Date()
+                    }
+                }
+            } catch {
+                self.pictureLive = false  // dock gone; it will need the picture again
+            }
+            DispatchQueue.main.async { self.heartbeatPending = false }
+        }
     }
 
     /// Opening the app again (Launchpad, Spotlight, Finder) while it is running hidden:
@@ -118,7 +178,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func refresh() {
         let specs = devices.filter(\.enabled).map(\.spec)
+        let syncClock = autoClock && dockDeviceEnabled
         hidQueue.async { [weak self] in
+            if syncClock, let self {
+                let due = self.lastClockSync.map { Date().timeIntervalSince($0) > self.clockSyncInterval } ?? true
+                if due, (try? DockScreen.syncClock()) != nil { self.lastClockSync = Date() }
+            }
             for spec in specs {
                 let reading = HID.read(spec)
                 DispatchQueue.main.async { self?.apply(reading, to: spec.id) }
@@ -145,6 +210,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let changed: IOHIDDeviceCallback = { context, _, _, _ in
             guard let context else { return }
             let me = Unmanaged<AppDelegate>.fromOpaque(context).takeUnretainedValue()
+            me.hidQueue.async {
+                me.lastClockSync = nil  // a freshly plugged dock needs the time
+                me.pictureLive = false  // and the picture
+                me.lastUploadFailure = nil
+            }
             me.refresh()
             // A receiver needs a moment after plug-in before the wireless link is up.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { me.refresh() }
@@ -288,6 +358,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         devicesItem.submenu = submenu
         menu.addItem(devicesItem)
 
+        if dockDeviceEnabled {
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "Dock Screen…", action: #selector(openDockScreen), keyEquivalent: "d").target = self
+            let clock = NSMenuItem(title: "Keep Dock Clock in Sync", action: #selector(toggleAutoClock), keyEquivalent: "")
+            clock.target = self
+            clock.state = autoClock ? .on : .off
+            menu.addItem(clock)
+            menu.addItem(.separator())
+        }
+
         menu.addItem(withTitle: "Refresh Now", action: #selector(refresh), keyEquivalent: "r").target = self
         let login = NSMenuItem(title: "Launch at Login", action: #selector(toggleLogin), keyEquivalent: "")
         login.target = self
@@ -296,6 +376,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(
             withTitle: "Quit Ajazz Battery Monitor", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    }
+
+    @objc private func openDockScreen() {
+        if dockWindow == nil {
+            let controller = DockScreenWindowController(hidQueue: hidQueue)
+            controller.onPictureChanged = { [weak self] justUploaded in
+                guard let self else { return }
+                self.hasPicture = DockScreen.savedPictureInfo() != nil
+                self.hidQueue.async {
+                    self.pictureLive = justUploaded
+                    self.lastUploadFailure = nil
+                }
+            }
+            dockWindow = controller
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        dockWindow?.showWindow(nil)
+        dockWindow?.window?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func toggleAutoClock() {
+        autoClock.toggle()
+        if autoClock {
+            hidQueue.async { [weak self] in self?.lastClockSync = nil }
+            refresh()
+        }
     }
 
     @objc private func toggleDevice(_ sender: NSMenuItem) {
